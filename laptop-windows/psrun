@@ -1,0 +1,13 @@
+#!/bin/bash
+# Runs PowerShell on the laptop over the cable.   usage:  laptop/psrun <<'PS' ... PS
+# Short scripts go as -EncodedCommand; long ones are copied over and run as a file.
+src=$(mktemp); { printf '%s\n' '$ProgressPreference = "SilentlyContinue"'; cat; } > "$src"
+enc=$(iconv -f utf-8 -t utf-16le "$src" | base64 -w0)
+if [ ${#enc} -lt 7000 ]; then
+  ssh -o BatchMode=yes ${LAPTOP_HOST:-laptop} "powershell -NoProfile -NonInteractive -EncodedCommand $enc" 2>&1 | tr -d '\r'
+else
+  name="run-$$-$RANDOM.ps1"
+  scp -q -o BatchMode=yes "$src" "${LAPTOP_HOST:-laptop}:C:/ProgramData/ps5link/$name" && \
+  ssh -o BatchMode=yes ${LAPTOP_HOST:-laptop} "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\ProgramData\\ps5link\\$name & del C:\\ProgramData\\ps5link\\$name" 2>&1 | tr -d '\r'
+fi
+rm -f "$src"

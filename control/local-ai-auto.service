@@ -1,0 +1,10 @@
+[Unit]
+Description=Local AI: start and stop the model when the laptop enters or leaves Linux
+
+[Service]
+ExecStart=/var/home/ps5/.local/bin/ai watch
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

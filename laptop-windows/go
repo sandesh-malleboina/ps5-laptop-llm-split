@@ -1,0 +1,18 @@
+#!/bin/bash
+# Typed on the laptop, in an administrator PowerShell window:
+#     whoami | ssh ps5@<this PS5's address> laptop/go | iex
+# Notes who called (if whoami was piped in), then prints the setup one-liner for iex.
+dir=/var/home/ps5/laptop
+who=""
+IFS= read -r -t 5 who || true
+{
+  printf 'time=%s\n' "$(date -Is)"
+  printf 'who=%s\n' "$(printf '%s' "$who" | tr -d '\r' | tr -cd '[:print:]' | cut -c1-120)"
+  printf 'from=%s\n' "${SSH_CONNECTION:-local}"
+} > "$dir/who.txt" 2>/dev/null
+# the address of this PS5 that the laptop just reached (so the script copies files over the same path)
+addr=$(printf '%s' "${SSH_CONNECTION:-}" | awk '{print $3}')
+case "$addr" in
+  *[!0-9.]*|"") addr=169.254.1.1 ;;
+esac
+sed "s/__PS5ADDR__/$addr/g" "$dir/setup.line.ps1"

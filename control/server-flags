@@ -1,0 +1,12 @@
+# Extra arguments for the model server, one per line. Read by ~/.local/bin/ai at every start.
+# --- chat tools: files and commands run on the laptop as the no-admin user "agent"
+--tools
+all
+--tools-runtime
+ssh:laptopagent
+# (look-ahead options live in the "fast" profile inside ~/.local/bin/ai)
+# --- cap on thinking: after this many tokens the model must answer or act
+--reasoning-budget
+3000
+--reasoning-budget-message
+I have thought enough. I will now give the answer or make the tool call.

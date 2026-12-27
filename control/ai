@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+# ai - switch this PS5 (and the Dell laptop on the cable) into and out of "local AI" mode.
+# The "Local AI" window (~/local-ai/panel/panel.py) is the normal way to use this; it calls this script.
+#
+#   ai on        laptop -> its Linux stick, close Steam and Chrome here, start the model, link the chat to the laptop
+#   ai off       stop the model (memory is free at once), laptop -> back to Windows
+#   ai status    what is running, memory, temperatures
+#   ai laptop linux|windows     restart the laptop into the stick / into Windows
+#   ai auto on|off              start and stop the model by itself when the laptop enters or leaves Linux
+#   ai profile fast|big         fast: 80,000-token window with look-ahead (code 18-20 tokens/s)
+#                               big:  100,000-token window without it (code 14 tokens/s)
+#   ai restart                  stop and start the model (laptop stays in Linux)
+#
+# Options:  ai on --keep-apps    do not close Steam and Chrome
+#           ai on --force        start even with a game running or little memory free
+#           ai off --keep-laptop leave the laptop in Linux
+#
+# Layout (measured 2026-12-27): server on the PS5, laptop RX 5600M as worker over the cable,
+# 28 layers on the laptop and 38 on the PS5, 100k window, about 14 tokens/s.
+# Needs the larger graphics-memory limit (ttm.pages_limit=3407872 in /boot/efi/cmdline.txt).
+
+B=/var/home/ps5/local-ai
+LL=$B/tools/llama-vulkan
+MODEL=$B/models/Qwen3.8-27B-UD-IQ3_XXS.gguf
+RUN=$B/run; LOG=$RUN/server.log
+LAPTOP_IP=169.254.1.2; RPC_PORT=50052; PORT=8080
+STICK_ENTRY='{c56334b4-8f5d-11f0-b2a3-a87eeab19743}'      # firmware entry "Fedora USB stick" on the laptop
+NEED_GTT_MIB=13000        # graphics-memory limit the model needs on this PS5
+GUARD_MIB=11500           # if the PS5's graphics memory use passes this while loading, the laptop is not taking its share
+SSHO="-o BatchMode=yes -o ConnectTimeout=5"
+EXTRA_SERVER_FLAGS=()     # extra llama-server arguments from $RUN/server-flags: ONE argument per line (lines starting with # are notes)
+[ -f "$RUN/server-flags" ] && mapfile -t EXTRA_SERVER_FLAGS < <(grep -vE '^\s*(#|$)' "$RUN/server-flags")
+mkdir -p "$RUN"
+# Profiles. The PS5's memory cannot hold look-ahead AND a full 100k window: measured 2026-12-27, with look-ahead
+# on the PS5 had 0.85 GiB left at 90,000 tokens (its hidden-state store grows by about 0.2 GiB per 10,000 tokens).
+PROFILE=$(cat "$RUN/profile" 2>/dev/null); [ "$PROFILE" = big ] || PROFILE=fast
+# fast uses 30 layers on the laptop (not 28): that takes 290 MiB off the PS5, which pays for keeping its desktop on.
+if [ "$PROFILE" = fast ]; then CTX=80000;  SPLIT=30,36; PROFILE_FLAGS=(--spec-type draft-mtp --spec-draft-n-max 2 -ctkd q8_0 -ctvd q8_0 --spec-draft-n-ubatch 64)
+else                           CTX=100000; SPLIT=28,38; PROFILE_FLAGS=(); fi
+
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n== %s\n' "$*"; }
+note() { say "$(date '+%H:%M:%S') $*" >> "$RUN/auto.log"; notify-send -a "Local AI" -i computer "Local AI" "$*" 2>/dev/null; }
+lock() { exec 9>"$RUN/lock"; flock -n 9; }
+gtt_used()  { echo $(( $(cat /sys/class/drm/card0/device/mem_info_gtt_used)  / 1048576 )); }
+gtt_total() { echo $(( $(cat /sys/class/drm/card0/device/mem_info_gtt_total) / 1048576 )); }
+ram_avail() { free -m | awk 'NR==2{print $7}'; }
+# While the model runs nobody works at the PS5, so its taskbar and wallpaper (plasmashell) are switched off:
+# about 0.2 GiB of graphics memory and 0.3 GiB of ordinary memory go to the model instead.
+shell_off() { systemctl --user is-active --quiet plasma-plasmashell 2>/dev/null && { systemctl --user stop plasma-plasmashell 2>/dev/null; : > "$RUN/shell-stopped"; }
+              pgrep -u "$USER" -f 'panel/panel.py' >/dev/null || setsid -f python3 "$B/panel/panel.py" >/dev/null 2>&1; }
+shell_on()  { [ -f "$RUN/shell-stopped" ] && { systemctl --user start plasma-plasmashell 2>/dev/null; rm -f "$RUN/shell-stopped"; }; return 0; }
+hottest()   { for h in /sys/class/hwmon/hwmon*; do for t in "$h"/temp*_input; do [ -e "$t" ] && echo $(( $(cat "$t") / 1000 )); done; done | sort -nr | head -1; }
+healthy()   { curl -s -m 3 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"'; }
+cable_up()  { [ "$(cat /sys/class/net/enp64s0f2/carrier 2>/dev/null)" = 1 ]; }
+# worker_up: only meaningful while NO server is connected (the worker takes one connection at a time,
+# so this probe fails at random while the model runs - never use it to decide that the laptop has left).
+worker_up() { timeout 3 bash -c "echo > /dev/tcp/$LAPTOP_IP/$RPC_PORT" 2>/dev/null; }
+laptop_in_linux() { cable_up && ssh $SSHO laptoplinux true 2>/dev/null; }
+laptop_mode() {
+  cable_up || { echo nocable; return; }
+  ssh $SSHO laptoplinux true 2>/dev/null && { echo linux; return; }
+  ssh $SSHO laptop ver 2>/dev/null | grep -qi windows && { echo windows; return; }      # Windows answers in cmd.exe
+  echo off
+}
+server_running() { systemctl --user is-active --quiet local-ai-server 2>/dev/null || pgrep -u "$USER" -x llama-server >/dev/null; }
+stop_server() {
+  systemctl --user stop local-ai-server 2>/dev/null
+  pkill -u "$USER" -x llama-server 2>/dev/null
+  for i in $(seq 1 20); do pgrep -u "$USER" -x llama-server >/dev/null || break; sleep 1; done
+  pgrep -u "$USER" -x llama-server >/dev/null && pkill -9 -u "$USER" -x llama-server
+  systemctl --user reset-failed local-ai-server 2>/dev/null
+}
+stop_link() { systemctl --user stop local-ai-chatlink 2>/dev/null; systemctl --user reset-failed local-ai-chatlink 2>/dev/null; pkill -u "$USER" -f "ssh -f -N .*-R 127.0.0.1:$PORT" 2>/dev/null; }
+start_link() {
+  systemctl --user is-active --quiet local-ai-chatlink 2>/dev/null && return 0
+  stop_link
+  systemd-run --user --quiet --unit=local-ai-chatlink -p Restart=on-failure -p RestartSec=10 \
+    ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R 127.0.0.1:$PORT:127.0.0.1:$PORT laptoplinux
+}
+laptop_to_linux() {       # returns 0 when the laptop answers in Linux
+  local m; m=$(laptop_mode)
+  case $m in
+    nocable) say "The cable to the laptop shows no link. Check the cable and that the laptop is switched on."; return 1;;
+    off)     say "The laptop does not answer. Switch it on (it starts Windows; that is fine) - waiting up to 5 minutes."
+             for i in $(seq 1 60); do sleep 5; m=$(laptop_mode); [ "$m" = linux ] || [ "$m" = windows ] && break; done
+             [ "$m" = off ] || [ "$m" = nocable ] && { say "Still no answer from the laptop. Stopping here."; return 1; };;
+  esac
+  if [ "$m" = windows ]; then
+    say "The laptop is in Windows: restarting it into the Linux stick (about a minute)."
+    ssh $SSHO laptop "bcdedit /set {fwbootmgr} bootsequence $STICK_ENTRY && shutdown /r /t 2 /f" 2>&1 | tr -d '\r' | tail -2
+    sleep 25
+    for i in $(seq 1 60); do ssh $SSHO laptoplinux true 2>/dev/null && { m=linux; break; }; sleep 5; done
+    [ "$m" = linux ] || { say "The laptop did not come up in Linux within 5 minutes. Is the SanDisk stick plugged in?"; return 1; }
+  fi
+  say "laptop is in Linux"
+}
+
+cmd_on() {
+  local keep_apps=0 force=0; for a in "$@"; do case $a in --keep-apps) keep_apps=1;; --force) force=1;; esac; done
+  lock || { say "Another start or stop is still running."; return 2; }
+
+  step "PS5 graphics memory"
+  local t; t=$(gtt_total)
+  if [ "$t" -lt $NEED_GTT_MIB ]; then
+    say "The graphics-memory limit is $t MiB; the model needs $NEED_GTT_MIB."
+    say "The larger limit is in the boot file and applies from the next Linux start: restart Linux, then start again."
+    return 1
+  fi
+  say "limit $t MiB: fine"
+
+  step "Laptop"
+  laptop_to_linux || return 1
+  local ok=0
+  if healthy; then
+    step "Model"; say "already running"
+  elif server_running; then
+    step "Model"; say "already loading - waiting for it"
+    for i in $(seq 1 150); do sleep 2; healthy && { ok=1; break; }; server_running || break; done
+    [ $ok = 1 ] || { say "It did not become ready. Stopping it."; stop_server; return 1; }
+    say "ready"
+  else
+    ssh $SSHO laptoplinux 'systemctl restart llama-rpc' 2>/dev/null; sleep 3      # fresh worker: nothing left on its chip from the last run
+    for i in $(seq 1 30); do worker_up && { ok=1; break; }; sleep 2; done
+    [ $ok = 1 ] || { say "The laptop's worker does not answer on port $RPC_PORT. Stopping here."; return 1; }
+    say "worker on the laptop's RX 5600M answers"
+
+    step "Apps on this PS5"
+    if pgrep -u "$USER" -f 'SteamLaunch AppId' >/dev/null && [ $force = 0 ]; then
+      say "A game is running. Close it first."; return 1
+    fi
+    if [ $keep_apps = 0 ]; then
+      pgrep -u "$USER" -x steam >/dev/null && { say "closing Steam"; steam -shutdown >/dev/null 2>&1; for i in $(seq 1 15); do pgrep -u "$USER" -x steam >/dev/null || break; sleep 2; done; }
+      flatpak ps 2>/dev/null | grep -q com.google.Chrome && { say "closing Chrome"; flatpak kill com.google.Chrome 2>/dev/null; sleep 2; }
+    fi
+    # (the PS5's taskbar and desktop are NOT switched off any more: the user missed them, 2026-12-27)
+    local a; a=$(ram_avail); say "memory available: $a MiB"
+    if [ "$a" -lt 10500 ] && [ $force = 0 ]; then
+      say "The model needs about 10,500 MiB here. Close something first. Largest programs:"
+      ps -u "$USER" -o rss=,comm= --sort=-rss | head -5 | awk '{printf "   %5d MiB  %s\n", $1/1024, $2}'
+      shell_on; return 1
+    fi
+
+    step "Model"
+    say "profile: $PROFILE ($CTX-token window)"
+    stop_server; : > "$LOG"
+    # shellcheck disable=SC2086
+    systemd-run --user --quiet --unit=local-ai-server --working-directory="$LL" -E LD_LIBRARY_PATH="$LL" \
+      -p StandardOutput=append:"$LOG" -p StandardError=append:"$LOG" \
+      "$LL/llama-server" -m "$MODEL" --rpc $LAPTOP_IP:$RPC_PORT -c $CTX -np 1 -fa on -ctk q8_0 -ctv q8_0 --no-host \
+      --cache-ram 0 --ctx-checkpoints 4 -ngl 99 -ts $SPLIT -ub 256 -lv 4 --metrics --host 127.0.0.1 --port $PORT "${PROFILE_FLAGS[@]}" "${EXTRA_SERVER_FLAGS[@]}" || { say "could not start the server"; shell_on; return 1; }
+    local t0; t0=$(date +%s); ok=0
+    for i in $(seq 1 150); do
+      sleep 2
+      if healthy; then ok=1; break; fi
+      if [ "$(gtt_used)" -gt $GUARD_MIB ]; then say "The PS5 is taking the whole model (the laptop did not join). Stopping the server."; stop_server; shell_on; return 1; fi
+      systemctl --user is-active --quiet local-ai-server || { say "The server stopped while loading. Last lines of $LOG:"; tail -5 "$LOG" | cut -c1-160; shell_on; return 1; }
+    done
+    [ $ok = 1 ] || { say "Not ready after 5 minutes. Stopping the server."; stop_server; shell_on; return 1; }
+    say "ready after $(( $(date +%s) - t0 )) s"
+    # the first request after loading is slow (warm-up), so it is not the one that is reported
+    curl -s -m 120 "http://127.0.0.1:$PORT/completion" -H 'Content-Type: application/json' \
+      -d '{"prompt":"# Python\ndef add(a, b):\n","n_predict":32,"temperature":0,"cache_prompt":false}' >/dev/null 2>&1
+    curl -s -m 120 "http://127.0.0.1:$PORT/completion" -H 'Content-Type: application/json' \
+      -d '{"prompt":"Write a Python function merge_intervals(intervals) with a short docstring.\n\n```python\n","n_predict":96,"temperature":0,"cache_prompt":false}' \
+      | python3 -I -c 'import json,sys; t=json.load(sys.stdin).get("timings",{}); print("test: writing %.1f tokens a second" % t.get("predicted_per_second",0))' 2>/dev/null
+  fi
+
+  step "Chat link to the laptop"
+  start_link; sleep 3
+  if ssh $SSHO laptoplinux "curl -s -m 5 http://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"'; then say "the laptop's 'Local AI chat' icon works"
+  else say "the link is not up yet (it retries by itself every 10 s)"; fi
+
+  step "Ready"
+  say "PS5: $(ram_avail) MiB of memory available, $(gtt_used) MiB graphics memory in use"
+  say "Chat and agent: on the laptop's screen (icon 'Local AI chat')."
+}
+
+cmd_off() {
+  local keep_laptop=0; for a in "$@"; do [ "$a" = --keep-laptop ] && keep_laptop=1; done
+  lock || { say "Another start or stop is still running."; return 2; }
+  step "Model"
+  stop_link
+  if server_running; then stop_server; say "stopped"; else say "was not running"; fi
+  shell_on
+  sleep 2; say "PS5: $(ram_avail) MiB of memory available, $(gtt_used) MiB graphics memory in use"
+  step "Laptop"
+  local m; m=$(laptop_mode)
+  if [ "$m" = linux ]; then
+    if [ $keep_laptop = 1 ]; then say "left in Linux"
+    else ssh $SSHO laptoplinux 'systemctl reboot' 2>/dev/null; say "restarting into Windows"; fi
+  else say "state: $m (nothing to do)"; fi
+}
+
+cmd_laptop() {
+  lock || { say "Another start or stop is still running."; return 2; }
+  case "${1:-}" in
+    linux)   step "Laptop"; laptop_to_linux;;
+    windows) step "Laptop"
+             if [ "$(laptop_mode)" = linux ]; then
+               server_running && say "Note: the model is running and loses its helper; stop it too."
+               ssh $SSHO laptoplinux 'systemctl reboot' 2>/dev/null; say "restarting into Windows"
+             else say "the laptop is not in Linux (nothing to do)"; fi;;
+    *) say "usage: ai laptop linux|windows";;
+  esac
+}
+
+cmd_status() {
+  step "Model"
+  if healthy; then
+    say "running, profile $PROFILE ($CTX-token window), port $PORT"
+    curl -s -m 3 "http://127.0.0.1:$PORT/slots" 2>/dev/null | python3 -I -c 'import json,sys; s=json.load(sys.stdin)[0]; print("busy right now" if s.get("is_processing") else "idle")' 2>/dev/null
+  elif server_running; then say "starting or not answering"; else say "not running"; fi
+  step "PS5"
+  say "memory available $(ram_avail) MiB | graphics memory $(gtt_used) of $(gtt_total) MiB | hottest $(hottest) C"
+  step "Laptop"
+  local m; m=$(laptop_mode); say "mode: $m"
+  [ "$m" = linux ] && ssh $SSHO laptoplinux 'echo "worker: $(systemctl is-active llama-rpc) | RX 5600M $(for c in /sys/class/drm/card[0-9]; do [ "$(cat $c/device/device)" = 0x731f ] && echo $(( $(cat $c/device/mem_info_vram_used)/1048576 )); done) of 6128 MiB | hottest $(for h in /sys/class/hwmon/hwmon*; do for t in $h/temp*_input; do [ -e $t ] && echo $(( $(cat $t)/1000 )); done; done | sort -nr | head -1) C"' 2>/dev/null
+  systemctl --user is-active --quiet local-ai-chatlink 2>/dev/null && say "chat link to the laptop: up" || say "chat link to the laptop: down"
+  systemctl --user is-active --quiet local-ai-auto 2>/dev/null && say "automatic start and stop: on" || say "automatic start and stop: off"
+}
+
+cmd_json() {      # one line of JSON for the "Local AI" window
+  local model=stopped busy=false tps=null
+  if healthy; then
+    model=running
+    busy=$(curl -s -m 2 "http://127.0.0.1:$PORT/slots" 2>/dev/null | python3 -I -c 'import json,sys; print("true" if json.load(sys.stdin)[0].get("is_processing") else "false")' 2>/dev/null); [ -n "$busy" ] || busy=false
+    # written tokens and the seconds spent writing them, since the server started; the window works out the speed of the last answer
+    tps=$(curl -s -m 2 "http://127.0.0.1:$PORT/metrics" 2>/dev/null | awk '/^llamacpp:tokens_predicted_total /{n=$2} /^llamacpp:tokens_predicted_seconds_total /{s=$2} END{if(n!="") printf "[%d,%.3f]", n, s}'); [ -n "$tps" ] || tps=null
+  elif server_running; then model=starting; fi
+  local lm lw=unknown lv=0 lt=0; lm=$(laptop_mode)
+  if [ "$lm" = linux ]; then
+    read -r lw lv lt < <(ssh $SSHO laptoplinux 'echo "$(systemctl is-active llama-rpc) $(for c in /sys/class/drm/card[0-9]; do [ "$(cat $c/device/device)" = 0x731f ] && echo $(( $(cat $c/device/mem_info_vram_used)/1048576 )); done) $(for h in /sys/class/hwmon/hwmon*; do for t in $h/temp*_input; do [ -e $t ] && echo $(( $(cat $t)/1000 )); done; done | sort -nr | head -1)"' 2>/dev/null)
+  fi
+  local link=false auto=false action=idle steam=false chrome=false game=false
+  systemctl --user is-active --quiet local-ai-chatlink 2>/dev/null && link=true
+  systemctl --user is-active --quiet local-ai-auto 2>/dev/null && auto=true
+  ( exec 8>"$RUN/lock"; flock -n 8 ) || action=busy
+  [ "$action" = idle ] && [ "$model" = stopped ] && shell_on
+  pgrep -u "$USER" -x steam >/dev/null && steam=true
+  flatpak ps 2>/dev/null | grep -q com.google.Chrome && chrome=true
+  pgrep -u "$USER" -f 'SteamLaunch AppId' >/dev/null && game=true
+  printf '{"profile":"%s","ctx":%s,"model":"%s","busy":%s,"tps":%s,"ram_avail":%s,"gtt_used":%s,"gtt_total":%s,"temp":%s,"laptop":"%s","worker":"%s","laptop_vram":%s,"laptop_temp":%s,"link":%s,"auto":%s,"action":"%s","steam":%s,"chrome":%s,"game":%s}\n' \
+    "$PROFILE" "$CTX" "$model" "$busy" "$tps" "$(ram_avail)" "$(gtt_used)" "$(gtt_total)" "$(hottest)" "$lm" "${lw:-unknown}" "${lv:-0}" "${lt:-0}" "$link" "$auto" "$action" "$steam" "$chrome" "$game"
+}
+
+cmd_watch() {     # run by the user service local-ai-auto: follow the laptop
+  local prev=unknown cur=unknown misses=0
+  say "$(date '+%H:%M:%S') watching whether the laptop is in Linux" >> "$RUN/auto.log"
+  while true; do
+    if laptop_in_linux; then cur=up; misses=0; else misses=$((misses+1)); [ $misses -ge 4 ] && cur=down; fi
+    if [ "$cur" != "$prev" ] && [ "$cur" != unknown ]; then
+      if [ "$cur" = up ] && [ "$prev" = down ]; then
+        if ! server_running; then
+          note "The laptop entered Linux: starting the model (about a minute)."
+          if "$0" on --keep-apps >> "$RUN/auto.log" 2>&1; then note "The model is ready."
+          else note "The model did not start: $(grep -v '^$' "$RUN/auto.log" | tail -1 | cut -c1-120)"; fi
+        fi
+      elif [ "$cur" = down ] && [ "$prev" = up ]; then
+        if server_running; then
+          note "The laptop left Linux: stopping the model."
+          "$0" off --keep-laptop >> "$RUN/auto.log" 2>&1
+        fi
+      fi
+      prev=$cur
+    fi
+    sleep 10
+  done
+}
+
+cmd_auto() {
+  local u="$HOME/.config/systemd/user/local-ai-auto.service"
+  case "${1:-}" in
+    on)  mkdir -p "$(dirname "$u")"
+         printf '%s\n' '[Unit]' 'Description=Local AI: start and stop the model when the laptop enters or leaves Linux' '' '[Service]' "ExecStart=$HOME/.local/bin/ai watch" 'Restart=always' 'RestartSec=15' '' '[Install]' 'WantedBy=default.target' > "$u"
+         systemctl --user daemon-reload; systemctl --user enable --now local-ai-auto >/dev/null 2>&1; say "automatic start and stop: on";;
+    off) systemctl --user disable --now local-ai-auto >/dev/null 2>&1; say "automatic start and stop: off";;
+    *)   systemctl --user is-active --quiet local-ai-auto 2>/dev/null && say "on" || say "off";;
+  esac
+}
+
+cmd_profile() {
+  case "${1:-}" in
+    fast|big) echo "$1" > "$RUN/profile"; say "profile: $1 (used from the next start of the model)";;
+    *) say "$PROFILE";;
+  esac
+}
+
+case "${1:-}" in
+  restart) "$0" off --keep-laptop && "$0" on;;
+  profile) shift; cmd_profile "$@";;
+  on)     shift; cmd_on "$@";;
+  off)    shift; cmd_off "$@";;
+  status) cmd_status;;
+  json)   cmd_json;;
+  laptop) shift; cmd_laptop "$@";;
+  auto)   shift; cmd_auto "$@";;
+  watch)  cmd_watch;;
+  *)      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//';;
+esac

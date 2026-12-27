@@ -1,0 +1,191 @@
+===== L01 =====
+A tank holds 2,400 litres. Pipe A alone fills it in 6 hours, pipe B alone in 4 hours, and a drain alone empties a full tank in 12 hours. All three are opened on an empty tank. After 1.5 hours pipe B is closed; A and the drain stay open. How many minutes after the start is the tank full?
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L02 =====
+A farmer has a wolf, a goat and a cabbage on the left bank of a river. His boat is big: it carries the farmer together with all three of them at once. What is the minimum number of river crossings needed to get everything to the right bank?
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L03 =====
+Three people, A, B and C. Each is either a knight (every statement true) or a knave (every statement false).
+A says: "B and C are both knaves."
+B says: "A is a knave or C is a knight."
+C says: "A and B are of different types."
+Who is a knight? Answer with the three letters in order, each followed by K or N, for example AKBNCN.
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L04 =====
+Five runners A, B, C, D, E finish a race with no ties.
+- A finished before B but after C.
+- D finished neither first nor last.
+- E finished immediately after B.
+- Exactly one runner finished between C and A.
+Who finished third? Answer with one letter.
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L05 =====
+Two fair six-sided dice are rolled. Given that the product of the two numbers is even, what is the probability that their sum is 8? Answer as a reduced fraction.
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L06 =====
+What is the remainder when 7^2026 is divided by 100?
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L07 =====
+How many strings of length 6 over the alphabet {A, B, C} have no two adjacent characters equal and also have the same first and last character?
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L08 =====
+What exactly does this Python 3 program print?
+
+```python
+def f(x, acc=[]):
+    acc.append(x)
+    return sum(acc)
+
+fs = [lambda: i * 2 for i in range(3)]
+print(f(1), f(2), f(3, []), f(4), [g() for g in fs])
+```
+Give the printed line exactly.
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L09 =====
+What exactly does this Python 3 program print?
+
+```python
+s = "abracadabra"
+d = {}
+for i, ch in enumerate(s):
+    d.setdefault(ch, []).append(i)
+out = sorted(d.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+print([(k, v[-1] - v[0]) for k, v in out[:3]])
+```
+Give the printed line exactly.
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L10 =====
+If the day before yesterday was two days after Monday, what day of the week is tomorrow?
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L11 =====
+A book and a pen cost 21 in total. The book costs 20 more than twice the price of the pen. How much does the pen cost? Answer as a fraction.
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L12 =====
+A stack of plates, listed from bottom to top: red, blue, green, yellow. I move the top plate to the bottom of the stack. Then I swap the two middle plates. Then I remove the plate that is now second from the top. List the remaining plates from bottom to top, separated by commas.
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L13 =====
+Four people must cross a bridge at night with one torch. At most two can cross at a time, anyone crossing needs the torch, and a pair walks at the slower person's pace. Their crossing times are 1, 3, 8 and 12 minutes. What is the minimum total time in minutes for all four to get across?
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L14 =====
+For how many positive integers n does n! (n factorial) end in exactly 30 zeros?
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== L15 =====
+I am a four-digit number with four different digits. My first digit is twice my last digit. My second digit is one more than my third digit. My digits add up to 21. What number am I?
+
+Think it through, then give the final result on the last line in exactly this form:
+ANSWER: <your answer>
+
+===== C01 =====
+Write a Python function `merge_k_sorted(lists)` that takes a list of sorted lists of integers and returns one sorted list with all elements.
+
+Give the complete code in one ```python block.
+
+===== C02 =====
+Write a Python function `min_window(s, t)` that returns the shortest substring of `s` that contains every character of `t`, counting repeats (if `t` has two 'a', the window needs two 'a'). Return "" if there is none. If several windows have the minimal length, return the leftmost.
+
+Give the complete code in one ```python block.
+
+===== C03 =====
+Write a Python function `eval_expr(s)` that evaluates an arithmetic expression given as a string and returns a float. It must support decimal numbers, the binary operators + - * /, unary minus, parentheses, and spaces, with the usual precedence. Division is true division. Do not use eval, exec, ast or any parsing library.
+
+Give the complete code in one ```python block.
+
+===== C04 =====
+Write a Python class `LRUCache` with `__init__(self, capacity)`, `get(self, key)` (returns the value, or -1 if the key is absent) and `put(self, key, value)`. When the cache is over capacity, the least recently used key is evicted. Both `get` and `put` count as use. Both must run in O(1) average time.
+
+Give the complete code in one ```python block.
+
+===== C05 =====
+Write a Python function `topo_sort(n, edges)` for a directed graph with nodes 0..n-1, where each edge `(a, b)` means a must come before b. Return a list with every node exactly once in a valid order, or `None` if the graph has a cycle.
+
+Give the complete code in one ```python block.
+
+===== C06 =====
+Write a Python function `lis_length(nums)` that returns the length of the longest strictly increasing subsequence of the list of integers `nums`. It must handle 200,000 elements in a few seconds.
+
+Give the complete code in one ```python block.
+
+===== C07 =====
+Write a Python function `parse_duration(s)` that converts a string such as "1h30m15s" to a number of seconds (int). Units are d, h, m, s. Rules: at least one part; each unit at most once; units must appear in the order d, h, m, s; each number is one or more digits with no sign; no spaces or other characters. Raise `ValueError` for anything that breaks the rules. Examples: "90s" -> 90, "2d" -> 172800, "1h30m" -> 5400.
+
+Give the complete code in one ```python block.
+
+===== C08 =====
+This function is meant to behave exactly like Python's `bisect.bisect_left(a, x)` on a sorted list (return the leftmost index where x can be inserted to keep the list sorted), but it has bugs. Give the corrected function, keeping the name `bisect_left` and not importing anything.
+
+```python
+def bisect_left(a, x):
+    lo, hi = 0, len(a) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if a[mid] <= x:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+```
+
+Give the complete code in one ```python block.
+
+===== C09 =====
+Write a Python function `next_permutation(nums)` that rearranges the list `nums` in place into the next permutation in lexicographic order. If `nums` is already the last permutation, rearrange it into the first (sorted ascending). The list may contain duplicates. Return None.
+
+Give the complete code in one ```python block.
+
+===== C10 =====
+Write a Python function `regex_match(s, p)` that returns True if the whole string `s` matches the pattern `p`. The pattern supports lowercase letters, '.' (any single character) and '*' (zero or more of the preceding element). Do not use the `re` module.
+
+Give the complete code in one ```python block.
+
+===== C11 =====
+Write a Python function `shortest_path_k(grid, k)`. `grid` is a list of lists with 0 for a free cell and 1 for an obstacle. Starting at the top-left cell, reach the bottom-right cell moving up, down, left or right one cell per step. You may remove at most `k` obstacles along the way (stepping onto an obstacle cell uses one removal). Return the minimum number of steps, or -1 if it cannot be done. The start and end cells are always free.
+
+Give the complete code in one ```python block.
+
+===== C12 =====
+Write a Python class `IntervalSet` that stores a set of integers as intervals. Methods: `add(lo, hi)` adds every integer x with lo <= x < hi; `remove(lo, hi)` removes every integer x with lo <= x < hi; `contains(x)` returns True or False; `intervals()` returns a sorted list of `(lo, hi)` tuples that are disjoint and merged (no two intervals overlap or touch, so (1, 3) and (3, 5) must be reported as (1, 5)). Calls with lo >= hi do nothing.
+
+Give the complete code in one ```python block.
+

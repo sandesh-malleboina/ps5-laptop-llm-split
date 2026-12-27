@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Claude Code driving the LOCAL model (llama-server on this PS5), not Anthropic's cloud.
+# Tested 2026-12-27 with `-p`: wrote a file, ran it, answered correctly in 52 s (1,262 tokens of
+# instructions). Interactive use also works, but after each shell command Claude Code sends an
+# extra background request; with the server's single slot that one took about 110 s. Not tuned yet.
+#
+#   claude-local                 interactive, in the current folder
+#   claude-local -p "do X"       one task, then exit
+#
+# It keeps its own settings in ~/.claude-local, so the normal `claude` (cloud login,
+# sessions, connectors) is not touched. Change the address with LOCAL_LLM_URL.
+URL="${LOCAL_LLM_URL:-http://127.0.0.1:8080}"
+
+if ! curl -s -m 5 "$URL/health" | grep -q '"ok"'; then
+  echo "The local model is not answering at $URL." >&2
+  echo "Start it first: ~/local-ai/bench/split-test.sh 100000 1 -ngl 99 -ts 28,38 -ub 256" >&2
+  exit 1
+fi
+
+export CLAUDE_CONFIG_DIR="$HOME/.claude-local"
+export ANTHROPIC_BASE_URL="$URL"
+export ANTHROPIC_API_KEY="local"
+export ANTHROPIC_MODEL="qwen3.8-27b"
+export ANTHROPIC_DEFAULT_HAIKU_MODEL="qwen3.8-27b"
+export ANTHROPIC_DEFAULT_SONNET_MODEL="qwen3.8-27b"
+export ANTHROPIC_DEFAULT_OPUS_MODEL="qwen3.8-27b"
+export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+export CLAUDE_CODE_ATTRIBUTION_HEADER=0
+export API_TIMEOUT_MS=3000000
+# The real window is 100,000 tokens; without these Claude Code assumes 1,000,000.
+export CLAUDE_CODE_MAX_CONTEXT_TOKENS=100000
+export CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000
+export CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=80
+unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT
+
+# --bare is required, not just faster: without it Claude Code sends system notes in the
+# middle of the conversation and this model's chat template refuses them
+# ("System message must be at the beginning", tested 2026-12-27).
+# It also keeps the instructions small: the model reads about 135 tokens a second.
+# acceptEdits: file edits go through, every shell command asks first. Auto mode would make
+# the local model judge its own commands (slow, and it is not good enough for that).
+exec claude --bare --tools "Bash,Read,Write,Edit,Glob,Grep" --permission-mode acceptEdits "$@"
